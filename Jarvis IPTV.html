@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Jarvis IPTV</title>
+<meta name="claude:search" content="A full-screen IPTV app that loads an M3U playlist, plays the stream fullscreen and opens a slide-out channel guide navigable by arrow keys, styled as a blue hologram TV app.">
+<link href="https://fonts.googleapis.com/css2?family=Exo+2:wght@200;400;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/hls.js/1.5.13/hls.min.js"></script>
+<style>
+:root{color-scheme:dark;--bg:#000;--blue:#38bdf8;--ice:#dff6ff;--dim:#6fa8c4;--glass:rgba(10,20,28,.82);box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+*{box-sizing:border-box;margin:0}
+html,body{height:100%}
+body{background:#000;color:var(--ice);font-family:'Exo 2',Segoe UI,sans-serif;overflow:hidden;position:relative}
+video{position:fixed;inset:0;width:100%;height:100%;object-fit:contain;background:#000}
+
+#setup{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2.5vmin;background:#000;z-index:30;padding:5vmin;text-align:center}
+#setup h1{font-weight:200;font-size:max(20px,3.6vmin);letter-spacing:.1em;color:var(--dim)}
+#setup form{display:flex;gap:1.5vmin;width:min(90vw,700px)}
+input{flex:1;background:var(--glass);border:1px solid rgba(56,189,248,.35);border-radius:1vmin;color:var(--ice);font:max(15px,2vmin) 'Exo 2',sans-serif;padding:1.8vmin 2vmin}
+button{font:600 max(15px,2vmin) 'Exo 2',sans-serif;color:var(--ice);background:var(--glass);border:1px solid rgba(56,189,248,.35);border-radius:1vmin;padding:1.8vmin 3.5vmin;cursor:pointer}
+button:hover,button:focus,input:focus{outline:none;border-color:var(--blue);box-shadow:0 0 2vmin rgba(56,189,248,.5)}
+#setupStatus{color:var(--dim);min-height:1.4em;font-size:max(13px,1.9vmin)}
+
+#hud{position:fixed;top:0;left:0;right:0;display:flex;justify-content:space-between;align-items:center;padding:3vmin;background:linear-gradient(#000a,transparent);z-index:10;opacity:0;transition:opacity .3s;pointer-events:none}
+body.show-hud #hud{opacity:1}
+#hud button{pointer-events:auto}
+#nowPlaying{font-size:max(14px,2.2vmin);color:var(--ice);text-shadow:0 0 1vmin #000}
+
+#guide{position:fixed;top:0;right:0;bottom:0;width:min(34vmin,420px);background:var(--glass);backdrop-filter:blur(6px);border-left:1px solid rgba(56,189,248,.3);transform:translateX(100%);transition:transform .25s;z-index:20;display:flex;flex-direction:column}
+body.guide-open #guide{transform:translateX(0)}
+#guide h2{padding:3vmin 3vmin 1.5vmin;font-weight:200;font-size:max(15px,2vmin);letter-spacing:.08em;color:var(--dim)}
+#list{flex:1;overflow-y:auto}
+#list button{display:block;width:100%;text-align:left;border:none;border-bottom:1px solid rgba(56,189,248,.12);border-radius:0;background:transparent;font-weight:400}
+#list button:hover,#list button:focus,#list button.active{background:rgba(56,189,248,.26)}
+
+@media(prefers-reduced-motion:reduce){#guide,#hud{transition:none}}
+</style>
+</head>
+<body>
+<video id="video" playsinline></video>
+
+<div id="setup">
+<h1>JARVIS · IPTV</h1>
+<form id="setupForm"><input id="url" placeholder="Paste your M3U playlist link" autocomplete="off"><button type="submit">Load</button></form>
+<div id="setupStatus"></div>
+</div>
+
+<div id="hud">
+<span id="nowPlaying"></span>
+<button id="guideBtn">Guide</button>
+</div>
+
+<nav id="guide">
+<h2>Channels</h2>
+<div id="list"></div>
+</nav>
+
+<script>
+const $=id=>document.getElementById(id);
+const video=$('video');let hls=null,channels=[],hideTimer=null;
+
+try{const saved=localStorage.getItem('jarvis-m3u');if(saved)$('url').value=saved}catch(e){}
+
+function parseM3U(text){
+const lines=text.split(/\r?\n/);const items=[];let name='';
+for(const line of lines){
+const l=line.trim();
+if(l.startsWith('#EXTINF')){const m=l.match(/,(.*)$/);name=m?m[1].trim():'Channel '+(items.length+1)}
+else if(l && !l.startsWith('#')){items.push({name:name||'Channel '+(items.length+1),url:l});name=''}
+}
+return items;
+}
+
+function play(ch,btn){
+document.querySelectorAll('#list button').forEach(b=>b.classList.remove('active'));
+if(btn)btn.classList.add('active');
+$('nowPlaying').textContent=ch.name;
+if(hls){hls.destroy();hls=null}
+if(ch.url.includes('.m3u8')&&window.Hls&&Hls.isSupported()){
+hls=new Hls();hls.loadSource(ch.url);hls.attachMedia(video);video.play().catch(()=>{});
+}else{
+video.src=ch.url;video.play().catch(()=>{});
+}
+document.body.classList.remove('guide-open');
+}
+
+function buildList(){
+const list=$('list');list.innerHTML='';
+channels.forEach(ch=>{
+const b=document.createElement('button');b.textContent=ch.name;
+b.onclick=()=>play(ch,b);
+list.appendChild(b);
+});
+}
+
+async function loadList(e){
+if(e)e.preventDefault();
+const url=$('url').value.trim();
+if(!url){$('setupStatus').textContent='Paste a playlist link first.';return}
+try{localStorage.setItem('jarvis-m3u',url)}catch(err){}
+$('setupStatus').textContent='Loading channels…';
+try{
+const res=await fetch(url);
+if(!res.ok)throw new Error('HTTP '+res.status);
+const text=await res.text();
+channels=parseM3U(text);
+if(!channels.length){$('setupStatus').textContent='That link loaded but no channels were found in it.';return}
+buildList();
+$('setup').style.display='none';
+play(channels[0],$('list').firstChild);
+wake();
+}catch(err){
+$('setupStatus').textContent='Could not load that playlist from here. It may still work once this page is hosted on its own site.';
+}
+}
+$('setupForm').addEventListener('submit',loadList);
+if($('url').value)loadList();
+
+function wake(){
+document.body.classList.add('show-hud');
+clearTimeout(hideTimer);
+hideTimer=setTimeout(()=>document.body.classList.remove('show-hud'),4000);
+}
+['mousemove','click','keydown'].forEach(ev=>addEventListener(ev,wake));
+
+$('guideBtn').onclick=()=>document.body.classList.toggle('guide-open');
+
+addEventListener('keydown',e=>{
+if(document.body.classList.contains('guide-open')){
+const items=[...document.querySelectorAll('#list button')];
+const i=items.indexOf(document.activeElement);
+if(e.key==='ArrowDown'){e.preventDefault();items[Math.min(i+1,items.length-1)]?.focus()}
+else if(e.key==='ArrowUp'){e.preventDefault();items[Math.max(i-1,0)]?.focus()}
+else if(e.key==='Escape'||e.key==='Backspace'){document.body.classList.remove('guide-open')}
+}else if(e.key==='Enter'||e.key==='g'||e.key==='G'){
+if($('setup').style.display==='none')document.body.classList.toggle('guide-open');
+}
+});
+</script>
+</body>
+</html>
